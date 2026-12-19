@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Story Factory</title>
+<style>
+body{margin:auto;max-width:560px;padding:14px;background:#0b0b12;color:#eee;font:16px system-ui,sans-serif}
+h1{font-size:22px;margin:4px 0 10px}input,select,textarea,button{width:100%;box-sizing:border-box;padding:12px;margin:5px 0;border-radius:10px;border:1px solid #333;background:#171722;color:#eee;font:inherit}
+button{background:#6d28d9;border:0;font-weight:700}button.s{background:#2a2a3a}[hidden]{display:none!important}
+ul{list-style:none;padding:0}li{padding:9px 10px;margin:4px 0;background:#141420;border-radius:8px;font-size:14px}li span{display:block;font-size:12px;opacity:.8}
+li.run{border-left:4px solid #fbbf24}li.ok{border-left:4px solid #34d399}li.err{border-left:4px solid #f87171}
+progress{width:100%;height:10px}canvas,video{width:100%;border-radius:12px;background:#000}pre{white-space:pre-wrap;font-size:13px;background:#141420;padding:10px;border-radius:8px}
+a#dl{display:block;text-align:center;background:#059669;color:#fff;padding:14px;border-radius:10px;font-weight:700;text-decoration:none;margin:8px 0}small{opacity:.7}
+</style></head><body>
+<h1>🎬 AI Story Factory</h1>
+<input id="tema" value="El contador de las mentiras" placeholder="Tema de la historia">
+<details><summary>Ajustes</summary>
+<input id="key" type="password" placeholder="Clave gratuita de Pollinations (opcional)" autocomplete="off">
+<small>Con clave (gratis, sin tarjeta, en enter.pollinations.ai): imágenes IA, voz en español y guiones de temas nuevos. Sin clave: escenas animadas procedurales, subtítulos, música y efectos; la historia de prueba funciona igual.</small>
+<input id="model" placeholder="Modelo de texto (por defecto openai/gpt-oss-20b)">
+<select id="q"><option value="1080x1920">1080×1920</option><option value="720x1280">720×1280 (más ligero)</option></select></details>
+<button id="bg">GENERAR HISTORIA</button><button id="bv">GENERAR VÍDEO COMPLETO</button>
+<progress id="bar" value="0" max="100"></progress><ul id="st"></ul>
+<button id="retry" class="s" hidden>↻ Reintentar etapa fallida (conserva lo anterior)</button>
+<pre id="story" hidden></pre>
+<canvas id="cv" width="270" height="480" hidden></canvas><video id="pv" controls playsinline hidden></video>
+<a id="dl" hidden>⬇ DESCARGAR VÍDEO</a>
+<small>Mantén la pantalla encendida y esta pestaña abierta mientras se graba (dura lo mismo que el vídeo).</small>
+<script>
+const $=s=>document.querySelector(s);
+const DEMO={titulo:"EL CONTADOR DE LAS MENTIRAS",personaje:"Lucas, a 16 year old boy with short dark hair and a gray hoodie, a glowing number floating above his head",escenas:[
+{t:"En esta ciudad, todos nacen con un número flotando sobre la cabeza. Cada mentira lo hace crecer.",p:"rainy city street at dusk, crowd of people each with a glowing number floating above their heads",n:[7,23,41,12]},
+{t:"Pero Lucas, de dieciséis años, es el único que conserva un cero.",p:"Lucas alone in a school hallway, glowing green zero above his head",n:[0]},
+{t:"Sus compañeros se burlan de él. Nadie confía en alguien que no sabe mentir.",p:"classmates laughing and pointing at Lucas, their numbers high and red, Lucas with a zero",n:[0,35,58]},
+{t:"Una tarde, entre cajas olvidadas, encuentra una fotografía antigua. Allí está él. Pero la fecha marca tres años antes de su nacimiento.",p:"Lucas in a dusty attic holding an old photograph, dramatic light beam",n:[0]},
+{t:"Su contador parpadea. El cero desaparece. Ahora marca uno.",p:"extreme close-up of a glowing number above Lucas head flickering from zero to one",n:[0],flip:1},
+{t:"Una voz susurra: «Por fin lo recuerdas».",p:"dark room, mysterious shadow figure behind Lucas, one glowing number, fading to black",n:[1]}]};
+const ST=[['guion','1 · Guion y escenas'],['img','2 · Imágenes y continuidad'],['voz','3 · Narración'],['audio','4 · Música, efectos y mezcla'],['video','5 · Montaje y exportación']];
+let S={},done={},busy=false;
+const K=()=>$('#key').value.trim();
+try{$('#key').value=localStorage.getItem('asf_k')||''}catch(e){}
+$('#key').onchange=()=>{try{localStorage.setItem('asf_k',K())}catch(e){}};
+$('#st').innerHTML=ST.map(([k,n])=>`<li id="s_${k}">${n}<span>pendiente</span></li>`).join('');
+const setSt=(k,c,m)=>{const e=$('#s_'+k);e.className=c;e.lastChild.textContent=m||({run:'en curso…',ok:'listo'}[c])};
+const prog=(k,f)=>{$('#bar').value=(ST.findIndex(x=>x[0]==k)+f)/ST.length*100};
+const reset=()=>{S={tema:$('#tema').value.trim(),seed:Math.floor(Math.random()*1e6),imgs:[],voz:[],dur:[]};done={};ST.forEach(([k])=>setSt(k,'','pendiente'));$('#bar').value=0;['#pv','#dl','#cv','#story'].forEach(s=>$(s).hidden=true)};
+const auth=()=>({headers:{Authorization:'Bearer '+K()}});
+const F={
+async guion(){
+ if(!S.tema||/contador de las mentiras/i.test(S.tema))S.story=DEMO;
+ else{if(!K())throw new Error('Para temas nuevos hace falta la clave gratuita de Pollinations (Ajustes). La historia de prueba funciona sin clave.');
+  const pr=`Escribe una historia de misterio y suspenso en español para un vídeo vertical de 60 segundos sobre: ${S.tema}. Responde SOLO con JSON: {"titulo":"","personaje":"descripción visual fija del protagonista en inglés","escenas":[6 objetos {"t":"narración en español, máx 25 palabras","p":"prompt visual en inglés","n":[números enteros mostrados sobre las cabezas, de 1 a 4, o [] si no aplica]}]}`;
+  const r=await fetch('https://gen.pollinations.ai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+K()},body:JSON.stringify({model:$('#model').value.trim()||'openai/gpt-oss-20b',messages:[{role:'user',content:pr}]})});
+  if(!r.ok)throw new Error('Guion: HTTP '+r.status);
+  const tx=(await r.json()).choices[0].message.content;
+  const j=JSON.parse(tx.slice(tx.indexOf('{'),tx.lastIndexOf('}')+1));
+  if(!j.escenas||j.escenas.length<3)throw new Error('Guion inválido, reintenta');S.story=j}
+ $('#story').hidden=false;$('#story').textContent=S.story.titulo+'\n\n'+S.story.escenas.map((e,i)=>(i+1)+'. '+e.t).join('\n')},
+async img(){const[W,H]=$('#q').value.split('x').map(Number),E=S.story.escenas;
+ for(let i=0;i<E.length;i++){prog('img',i/E.length);if(S.imgs[i]!==undefined)continue;
+  if(!K()){S.imgs[i]=null;continue}
+  const p=`${S.story.personaje}. ${E[i].p}. cinematic 3D animation, dramatic lighting, mysterious suspense atmosphere, vertical 9:16`;
+  const r=await fetch(`https://gen.pollinations.ai/image/${encodeURIComponent(p)}?width=${W}&height=${H}&model=flux&seed=${S.seed}`,auth());
+  if(!r.ok)throw new Error(`Imagen escena ${i+1}: HTTP ${r.status}`);
+  S.imgs[i]=await createImageBitmap(await r.blob())}},
+async voz(){const E=S.story.escenas;const ac=new AudioContext();
+ for(let i=0;i<E.length;i++){prog('voz',i/E.length);if(S.voz[i]!==undefined)continue;
+  if(!K()){S.voz[i]=null;continue}
+  const r=await fetch(`https://gen.pollinations.ai/audio/${encodeURIComponent(E[i].t)}?voice=onyx`,auth());
+  if(!r.ok)throw new Error(`Voz escena ${i+1}: HTTP ${r.status}`);
+  S.voz[i]=await ac.decodeAudioData(await r.arrayBuffer())}ac.close()},
+async audio(){const E=S.story.escenas;
+ let d=E.map((e,i)=>S.voz[i]?S.voz[i].duration+1.6:Math.max(4,e.t.split(/\s+/).length*.4+1.8)),T=d.reduce((a,b)=>a+b,0);
+ if(T<58)d=d.map(x=>x+(58-T)/d.length);S.dur=d;T=d.reduce((a,b)=>a+b,0);
+ const sr=44100,D=T+1,o=new OfflineAudioContext(2,Math.ceil(sr*D),sr),m=o.createGain();m.connect(o.destination);
+ m.gain.setValueAtTime(0,0);m.gain.linearRampToValueAtTime(.5,2);m.gain.setValueAtTime(.5,D-3);m.gain.linearRampToValueAtTime(0,D-.2);
+ [55,55.7,82.4].forEach((f,k)=>{const os=o.createOscillator(),g=o.createGain(),lp=o.createBiquadFilter(),l=o.createOscillator(),lg=o.createGain();
+  os.type=k<2?'sawtooth':'sine';os.frequency.value=f;lp.type='lowpass';lp.frequency.value=220;g.gain.value=.12;
+  os.connect(lp);lp.connect(g);g.connect(m);l.frequency.value=.12+k*.05;lg.gain.value=60;l.connect(lg);lg.connect(lp.frequency);
+  [os,l].forEach(n=>{n.start(0);n.stop(D)})});
+ const th=(t,v)=>{const os=o.createOscillator(),g=o.createGain();os.frequency.setValueAtTime(75,t);os.frequency.exponentialRampToValueAtTime(38,t+.2);
+  g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(v,t+.02);g.gain.exponentialRampToValueAtTime(.0001,t+.28);os.connect(g);g.connect(m);os.start(t);os.stop(t+.3)};
+ for(let t=1.5;t<D-2;t+=1.2-.5*(t/D)){th(t,.5);th(t+.2,.3)}
+ const nb=o.createBuffer(1,sr*2,sr),nd=nb.getChannelData(0);for(let k=0;k<nd.length;k++)nd[k]=Math.random()*2-1;
+ const noise=(t,du,f0,f1,pk)=>{t=Math.max(0,t);const s=o.createBufferSource(),bp=o.createBiquadFilter(),g=o.createGain();s.buffer=nb;bp.type='bandpass';bp.Q.value=2;
+  bp.frequency.setValueAtTime(f0,t);bp.frequency.linearRampToValueAtTime(f1,t+du);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(pk,t+du*.7);g.gain.linearRampToValueAtTime(0,t+du);
+  s.connect(bp);bp.connect(g);g.connect(m);s.start(t);s.stop(t+du)};
+ let st=0;d.forEach((x,i)=>{if(i)noise(st-1.2,1.6,300,2500,.25);
+  if(E[i].flip){const f=st+x*.45;[0,.12,.24].forEach(q=>{const os=o.createOscillator(),g=o.createGain();os.type='square';os.frequency.value=880;g.gain.setValueAtTime(.15,f+q);g.gain.setValueAtTime(0,f+q+.06);os.connect(g);g.connect(m);os.start(f+q);os.stop(f+q+.07)});th(f+.4,1.2)}
+  if(i==E.length-1){noise(st+1,1.2,3000,3500,.18);noise(st+2.6,1.2,2800,3400,.14)}
+  if(S.voz[i]){const s=o.createBufferSource(),g=o.createGain();s.buffer=S.voz[i];g.gain.value=1.3;s.connect(g);g.connect(o.destination);s.start(st+.5)}
+  st+=x});
+ S.mix=await o.startRendering()},
+async video(){const[W,H]=$('#q').value.split('x').map(Number),c=$('#cv');c.width=W;c.height=H;c.hidden=false;$('#pv').hidden=true;
+ const ac=new AudioContext();await ac.resume();const dst=ac.createMediaStreamDestination(),src=ac.createBufferSource();src.buffer=S.mix;src.connect(dst);
+ const mt=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(x=>MediaRecorder.isTypeSupported(x));
+ if(!mt)throw new Error('Este navegador no puede grabar vídeo. Usa Chrome actualizado.');
+ const rec=new MediaRecorder(new MediaStream([...c.captureStream(30).getVideoTracks(),...dst.stream.getAudioTracks()]),{mimeType:mt,videoBitsPerSecond:W>800?6e6:4e6}),ch=[];
+ rec.ondataavailable=e=>e.data.size&&ch.push(e.data);const fin=new Promise(r=>rec.onstop=r),D=S.mix.duration;
+ rec.start(1000);const t0=ac.currentTime;src.start();
+ await new Promise(res=>{const loop=()=>{const t=ac.currentTime-t0;frame(c,Math.min(t,D-.01));prog('video',Math.min(1,t/D));t>=D?res():requestAnimationFrame(loop)};loop()});
+ rec.stop();await fin;ac.close();
+ S.blob=new Blob(ch,{type:mt.split(';')[0]});const u=URL.createObjectURL(S.blob);
+ c.hidden=true;$('#pv').src=u;$('#pv').hidden=false;$('#dl').href=u;$('#dl').download='historia.'+(mt.includes('mp4')?'mp4':'webm');$('#dl').hidden=false;prog('video',1)}};
+function fig(x,cx,by,sc,v,t,e,u,k){x.fillStyle='#07070d';x.strokeStyle='rgba(120,150,255,.45)';x.lineWidth=3*sc;
+ x.beginPath();x.roundRect(cx-75*sc,by-330*sc,150*sc,330*sc,50*sc);x.fill();x.stroke();
+ x.beginPath();x.arc(cx,by-390*sc,60*sc,0,7);x.fill();x.stroke();
+ if(v==null)return;if(e.flip&&k==0)v=u<.45?0:u<.6?(Math.floor(t*20)%2?0:1):1;
+ x.font=`bold ${90*sc}px sans-serif`;x.textAlign='center';x.fillStyle=v==0?'#7dffb0':v<20?'#ffd66b':'#ff6b6b';x.shadowColor=x.fillStyle;x.shadowBlur=30*sc;
+ x.fillText(v,cx,by-490*sc+Math.sin(t*2+k)*10*sc);x.shadowBlur=0}
+function proc(x,W,H,t,i,u,e){const g=x.createLinearGradient(0,0,0,H);g.addColorStop(0,`hsl(${230+i*8},45%,${8+i%2*4}%)`);g.addColorStop(1,'hsl(260,30%,3%)');x.fillStyle=g;x.fillRect(0,0,W,H);
+ x.fillStyle='rgba(8,8,18,.9)';for(let k=0;k<9;k++){const bw=W*.14,bh=H*(.25+((k*37+i*11)%10)/40);x.fillRect(k*bw-u*W*.03,H*.62-bh,bw*.9,bh)}
+ for(let k=0;k<4;k++){const fx=((k*.3+t*.02*(k+1))%1.3)*W-W*.15,fy=H*(.55+k*.08),fg=x.createRadialGradient(fx,fy,0,fx,fy,W*.5);fg.addColorStop(0,'rgba(150,160,200,.13)');fg.addColorStop(1,'rgba(150,160,200,0)');x.fillStyle=fg;x.fillRect(0,0,W,H)}
+ x.fillStyle='#05050a';x.fillRect(0,H*.78,W,H*.22);
+ const n=e.n&&e.n.length?e.n:[null],sc=W/1080*(n.length>1?.8:1.3);
+ n.forEach((v,k)=>fig(x,(k+1)/(n.length+1)*W+Math.sin(t*.5+k)*8,H*.74+u*H*.02,sc,v,t,e,u,k))}
+function frame(c,t){const W=c.width,H=c.height,x=c.getContext('2d'),E=S.story.escenas,n=E.length;let i=0,s=0;
+ for(;i<n-1&&t>=s+S.dur[i];i++)s+=S.dur[i];
+ const d=S.dur[i],u=Math.min(1,Math.max(0,(t-s)/d)),e=E[i],im=S.imgs[i],T=S.dur.reduce((a,b)=>a+b,0);
+ x.fillStyle='#000';x.fillRect(0,0,W,H);
+ if(im){const z=1.08+.14*(i%2?1-u:u),sc=Math.max(W/im.width,H/im.height)*z,w=im.width*sc,h=im.height*sc;x.drawImage(im,(W-w)/2+(i%3-1)*W*.03*(u-.5)*2,(H-h)/2-(u-.5)*H*.03,w,h)}else proc(x,W,H,t,i,u,e);
+ const g=x.createRadialGradient(W/2,H/2,H*.25,W/2,H/2,H*.75);g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,'rgba(0,0,0,.75)');x.fillStyle=g;x.fillRect(0,0,W,H);
+ x.fillStyle='rgba(255,255,255,.06)';for(let k=0;k<160;k++)x.fillRect(Math.random()*W,Math.random()*H,2,2);
+ if(Math.random()<.04){x.fillStyle='rgba(0,0,0,.18)';x.fillRect(0,0,W,H)}
+ x.textAlign='center';x.lineJoin='round';
+ if(t<3.5){x.globalAlpha=Math.min(1,(3.5-t));x.font=`800 ${W*.05}px sans-serif`;x.fillStyle='#fff';x.fillText(S.story.titulo,W/2,H*.08,W*.9);x.globalAlpha=1}
+ const w=e.t.split(/\s+/),ch=[];for(let k=0;k<w.length;k+=3)ch.push(w.slice(k,k+3).join(' '));
+ const st=s+.5,len=S.voz[i]?S.voz[i].duration:w.length*.4;
+ if(t>=st&&t<=st+len+.4){const q=ch[Math.min(ch.length-1,Math.floor((t-st)/len*ch.length))];x.font=`800 ${W*.066}px sans-serif`;x.lineWidth=W*.014;x.strokeStyle='#000';x.fillStyle='#fff';x.strokeText(q,W/2,H*.78,W*.9);x.fillText(q,W/2,H*.78,W*.9)}
+ let a=0;if(t-s<.4)a=1-(t-s)/.4;if(t>T-2)a=Math.max(a,Math.min(1,(t-(T-2))/1.7));
+ if(a>0){x.fillStyle=`rgba(0,0,0,${a})`;x.fillRect(0,0,W,H)}}
+async function run(only){if(busy)return;busy=true;$('#retry').hidden=true;
+ for(const[k]of ST){if(done[k])continue;setSt(k,'run');
+  try{await F[k]();done[k]=1;setSt(k,'ok');if(k==only)break}
+  catch(err){setSt(k,'err','Error: '+err.message);$('#retry').hidden=false;S.next=only;break}}
+ busy=false}
+$('#bg').onclick=()=>{if(busy)return;reset();run('guion')};
+$('#bv').onclick=()=>{if(busy)return;if(!S.story||S.tema!==$('#tema').value.trim())reset();run()};
+$('#retry').onclick=()=>run(S.next);
+reset();
+</script></body></html>
